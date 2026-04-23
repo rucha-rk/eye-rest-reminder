@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Eye Rest Reminder</title>
+    
+    <script src="/gallery-theme.js"></script>
+
+    <style>
+        /* CSS Variables for Light/Dark Theme Support */
+        :root {
+            --bg: #ffffff;
+            --text: #1a1a1a;
+            --sub-blue: #2563eb;
+            --btn-bg: #1a1a1a;
+            --btn-text: #ffffff;
+        }
+
+        /* Dark Theme overrides for the Gallery */
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --bg: #1a1a2e;
+                --text: #e0e0e0;
+                --sub-blue: #60a5fa;
+                --btn-bg: #e0e0e0;
+                --btn-text: #1a1a2e;
+            }
+        }
+
+        body {
+            font-family: system-ui, -apple-system, sans-serif;
+            background-color: var(--bg);
+            color: var(--text);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            margin: 0;
+            overflow: hidden;
+            transition: background-color 0.3s, color 0.3s;
+        }
+
+        .container { text-align: center; padding: 2rem; }
+        
+        /* Semantic HTML - h1 for Accessibility */
+        h1 { font-size: 2.5rem; font-weight: 800; margin-bottom: 5px; }
+        
+        .sub-head { font-size: 1.2rem; color: var(--sub-blue); font-weight: 500; margin-bottom: 30px; }
+        
+        #timer { 
+            font-size: clamp(4rem, 15vw, 7rem); 
+            font-weight: 900; 
+            margin-bottom: 40px; 
+            font-variant-numeric: tabular-nums; 
+        }
+        
+        button {
+            background: var(--btn-bg);
+            color: var(--btn-text);
+            border: none;
+            padding: 20px 50px;
+            font-size: 1.2rem;
+            font-weight: 700;
+            border-radius: 12px;
+            cursor: pointer;
+            transition: transform 0.1s;
+        }
+        button:hover { opacity: 0.9; }
+        button:active { transform: scale(0.95); }
+        .reset-mode { background: #ef4444 !important; color: white !important; }
+
+        /* Full Screen Blackout */
+        #overlay {
+            display: none;
+            position: fixed;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background-color: #000000;
+            z-index: 9999;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            color: white;
+            text-align: center;
+        }
+        .break-msg { font-size: 1.8rem; font-weight: 700; margin-bottom: 30px; padding: 0 20px; }
+        #break-timer { font-size: 9rem; font-weight: 900; }
+    </style>
+</head>
+<body>
+
+    <main class="container">
+        <h1>Eye Rest Reminder</h1>
+        <p class="sub-head">Give your eyes some love!</p>
+        <div id="timer" aria-live="polite">20:00</div>
+        <button id="actionBtn" aria-label="Start or Reset Timer">Start Timer</button>
+    </main>
+
+    <div id="overlay" role="alert" aria-hidden="true">
+        <div class="break-msg">Your eyeballs called – they need a break!<br>Look 20 feet away.</div>
+        <div id="break-timer">20</div>
+    </div>
+
+    <script>
+        // Official 20-20-20 Timing
+        const WORK_TIME = 20 * 60;   
+        const BREAK_TIME = 20;  
+
+        let timeLeft = WORK_TIME;
+        let isBreak = false;
+        let worker = null;
+
+        const display = document.getElementById('timer');
+        const bDisplay = document.getElementById('break-timer');
+        const actionBtn = document.getElementById('actionBtn');
+        const overlay = document.getElementById('overlay');
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+        // Support for Gallery Theme switching via JS
+        const theme = new URLSearchParams(location.search).get('theme');
+        if (theme) { document.documentElement.classList.toggle('dark', theme === 'dark'); }
+
+        // Background Web Worker
+        const workerCode = `
+            let timer = null;
+            self.onmessage = function(e) {
+                if (e.data === 'start') { timer = setInterval(() => self.postMessage('tick'), 1000); }
+                else if (e.data === 'stop') { clearInterval(timer); }
+            };
+        `;
+        const blob = new Blob([workerCode], {type: 'application/javascript'});
+        const workerUrl = URL.createObjectURL(blob);
+
+        function playChime() {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            const now = audioCtx.currentTime;
+            [523.25, 783.99].forEach((freq, i) => { 
+                const osc = audioCtx.createOscillator();
+                const gain = audioCtx.createGain();
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(freq, now + (i * 0.1));
+                gain.gain.setValueAtTime(0.1, now + (i * 0.1));
+                gain.gain.exponentialRampToValueAtTime(0.0001, now + (i * 0.1) + 1.0);
+                osc.connect(gain); gain.connect(audioCtx.destination);
+                osc.start(now + (i * 0.1)); osc.stop(now + (i * 0.1) + 1.0);
+            });
+        }
+
+        function playTick() {
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.frequency.setValueAtTime(660, audioCtx.currentTime); 
+            gain.gain.setValueAtTime(0.1, audioCtx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + 0.2);
+            osc.connect(gain); gain.connect(audioCtx.destination);
+            osc.start(); osc.stop(audioCtx.currentTime + 0.2);
+        }
+
+        function handleTick() {
+            timeLeft--;
+            if (timeLeft < 0) {
+                if (!isBreak) {
+                    isBreak = true; timeLeft = BREAK_TIME;
+                    overlay.style.display = 'flex';
+                    overlay.setAttribute('aria-hidden', 'false');
+                    playChime();
+                } else {
+                    isBreak = false; timeLeft = WORK_TIME;
+                    overlay.style.display = 'none';
+                    overlay.setAttribute('aria-hidden', 'true');
+                    playChime();
+                }
+            }
+            if (isBreak && timeLeft > 0) playTick();
+            
+            // Update UI
+            if (!isBreak) {
+                const m = Math.floor(timeLeft / 60);
+                const rs = timeLeft % 60;
+                display.textContent = `${m.toString().padStart(2, '0')}:${rs.toString().padStart(2, '0')}`;
+            } else {
+                bDisplay.textContent = timeLeft;
+            }
+        }
+
+        actionBtn.addEventListener('click', () => {
+            if (!worker) {
+                if (audioCtx.state === 'suspended') audioCtx.resume();
+                worker = new Worker(workerUrl);
+                worker.onmessage = handleTick;
+                worker.postMessage('start');
+                actionBtn.textContent = "Reset Timer";
+                actionBtn.classList.add('reset-mode');
+            } else {
+                worker.postMessage('stop');
+                worker.terminate();
+                worker = null;
+                isBreak = false; timeLeft = WORK_TIME;
+                overlay.style.display = 'none';
+                display.textContent = "20:00";
+                actionBtn.textContent = "Start Timer";
+                actionBtn.classList.remove('reset-mode');
+            }
+        });
+    </script>
+</body>
+</html>
